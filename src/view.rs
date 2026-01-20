@@ -10,6 +10,7 @@ use egui::Widget;
 use egui::{Align2, Painter, Pos2, Rect, Response, Stroke, Vec2};
 use egui::{CornerRadius, Key};
 use egui::{Id, PointerButton};
+use unicode_width::UnicodeWidthStr;
 
 use crate::backend::BackendCommand;
 use crate::backend::TerminalBackend;
@@ -34,6 +35,10 @@ pub struct TerminalViewState {
     is_dragged: bool,
     scroll_pixels: f32,
     current_mouse_position_on_grid: TerminalGridPoint,
+    /// True while IME composition is in progress (between Preedit and Commit)
+    ime_composing: bool,
+    /// Current IME preedit text (composition in progress)
+    ime_preedit: String,
 }
 
 pub struct TerminalView<'a> {
@@ -123,8 +128,15 @@ impl<'a> TerminalView<'a> {
     fn focus(self, layout: &Response) -> Self {
         if self.has_focus {
             layout.request_focus();
+            // Enable IME input for this widget
+            layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
+            // Set IME cursor position to widget area
+            layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMERect(
+                egui::Rect::from_min_size(layout.rect.min, egui::vec2(1.0, 20.0)).into()
+            ));
         } else {
             layout.surrender_focus();
+            layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
         }
 
         self
@@ -154,16 +166,22 @@ impl<'a> TerminalView<'a> {
             let mut input_actions = vec![];
 
             match event {
+                egui::Event::Ime(ime_event) => {
+                    input_actions.push(process_ime_event(ime_event, state))
+                },
                 egui::Event::Text(_)
                 | egui::Event::Key { .. }
                 | egui::Event::Copy
                 | egui::Event::Paste(_) => {
-                    input_actions.push(process_keyboard_event(
-                        event,
-                        self.backend,
-                        &self.bindings_layout,
-                        modifiers,
-                    ))
+                    // Skip keyboard events while IME is composing
+                    if !state.ime_composing {
+                        input_actions.push(process_keyboard_event(
+                            event,
+                            self.backend,
+                            &self.bindings_layout,
+                            modifiers,
+                        ))
+                    }
                 },
                 egui::Event::MouseWheel { unit, delta, .. } => input_actions
                     .push(process_mouse_wheel(
@@ -339,6 +357,38 @@ impl<'a> TerminalView<'a> {
                     )
                 }));
             }
+        }
+
+        // Draw IME preedit text at cursor position
+        if !state.ime_preedit.is_empty() {
+            let cursor_point = content.grid.cursor.point;
+            let cursor_x = layout_min.x + (cell_width * cursor_point.column.0 as f32);
+            let cursor_line = cursor_point.line.0 + content.grid.display_offset() as i32;
+            let cursor_y = layout_min.y + (cell_height * cursor_line as f32);
+
+            // Draw preedit background (use unicode width for CJK characters)
+            let preedit_width = cell_width * state.ime_preedit.width() as f32;
+            shapes.push(Shape::Rect(RectShape::filled(
+                Rect::from_min_size(
+                    Pos2::new(cursor_x, cursor_y),
+                    Vec2::new(preedit_width, cell_height),
+                ),
+                CornerRadius::ZERO,
+                self.theme.get_color(Color::Named(NamedColor::Yellow)).linear_multiply(0.3),
+            )));
+
+            // Draw preedit text
+            let preedit_fg = self.theme.get_color(Color::Named(NamedColor::Foreground));
+            shapes.push(painter.fonts_mut(|c| {
+                Shape::text(
+                    c,
+                    Pos2::new(cursor_x, cursor_y),
+                    Align2::LEFT_TOP,
+                    &state.ime_preedit,
+                    self.font.font_type(),
+                    preedit_fg,
+                )
+            }));
         }
 
         painter.extend(shapes);
@@ -644,4 +694,36 @@ fn process_mouse_move(
     }
 
     actions
+}
+
+fn process_ime_event(ime_event: egui::ImeEvent, state: &mut TerminalViewState) -> InputAction {
+    // Debug: log all IME events
+    #[cfg(debug_assertions)]
+    eprintln!("IME Event: {:?}", ime_event);
+
+    match ime_event {
+        egui::ImeEvent::Enabled => {
+            state.ime_composing = true;
+            InputAction::Ignore
+        },
+        egui::ImeEvent::Preedit(text) => {
+            state.ime_composing = !text.is_empty();
+            state.ime_preedit = text;
+            InputAction::Ignore
+        },
+        egui::ImeEvent::Commit(text) => {
+            state.ime_composing = false;
+            state.ime_preedit.clear();
+            #[cfg(debug_assertions)]
+            eprintln!("IME Commit: {}", text);
+            // Send committed IME text to terminal
+            InputAction::BackendCall(BackendCommand::Write(
+                text.as_bytes().to_vec(),
+            ))
+        },
+        egui::ImeEvent::Disabled => {
+            state.ime_composing = false;
+            InputAction::Ignore
+        },
+    }
 }
