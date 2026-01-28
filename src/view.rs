@@ -128,8 +128,6 @@ impl<'a> TerminalView<'a> {
     fn focus(self, layout: &Response) -> Self {
         if self.has_focus {
             layout.request_focus();
-            // Enable IME input for this widget
-            // Note: IMERect is set in show() where cursor position is available
             layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
         } else {
             layout.surrender_focus();
@@ -295,7 +293,9 @@ impl<'a> TerminalView<'a> {
                 std::mem::swap(&mut fg, &mut bg);
             }
 
-            if global_bg != bg {
+            // Skip cell background at cursor position (cursor will be drawn separately)
+            let is_cursor_pos = content.grid.cursor.point == indexed.point;
+            if global_bg != bg && !is_cursor_pos {
                 shapes.push(Shape::Rect(RectShape::filled(
                     Rect::from_min_size(
                         Pos2::new(x, y),
@@ -320,7 +320,7 @@ impl<'a> TerminalView<'a> {
             }
 
             // Handle cursor rendering
-            if content.grid.cursor.point == indexed.point {
+            if is_cursor_pos {
                 let cursor_color = self.theme.get_color(content.cursor.fg);
                 shapes.push(Shape::Rect(RectShape::filled(
                     Rect::from_min_size(
@@ -374,7 +374,6 @@ impl<'a> TerminalView<'a> {
 
         // Draw IME preedit text at cursor position
         if !state.ime_preedit.is_empty() {
-
             // Draw preedit background (use unicode width for CJK characters)
             let preedit_width = cell_width * state.ime_preedit.width() as f32;
             shapes.push(Shape::Rect(RectShape::filled(
