@@ -129,11 +129,8 @@ impl<'a> TerminalView<'a> {
         if self.has_focus {
             layout.request_focus();
             // Enable IME input for this widget
+            // Note: IMERect is set in show() where cursor position is available
             layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
-            // Set IME cursor position to widget area
-            layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMERect(
-                egui::Rect::from_min_size(layout.rect.min, egui::vec2(1.0, 20.0)).into()
-            ));
         } else {
             layout.surrender_focus();
             layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
@@ -359,12 +356,24 @@ impl<'a> TerminalView<'a> {
             }
         }
 
+        // Calculate cursor position for IME
+        let cursor_point = content.grid.cursor.point;
+        let cursor_x = layout_min.x + (cell_width * cursor_point.column.0 as f32);
+        let cursor_line = cursor_point.line.0 + content.grid.display_offset() as i32;
+        let cursor_y = layout_min.y + (cell_height * cursor_line as f32);
+
+        // Update IME candidate window position to cursor location
+        if layout.has_focus() {
+            layout.ctx.send_viewport_cmd(egui::ViewportCommand::IMERect(
+                egui::Rect::from_min_size(
+                    Pos2::new(cursor_x, cursor_y),
+                    Vec2::new(cell_width, cell_height),
+                ).into()
+            ));
+        }
+
         // Draw IME preedit text at cursor position
         if !state.ime_preedit.is_empty() {
-            let cursor_point = content.grid.cursor.point;
-            let cursor_x = layout_min.x + (cell_width * cursor_point.column.0 as f32);
-            let cursor_line = cursor_point.line.0 + content.grid.display_offset() as i32;
-            let cursor_y = layout_min.y + (cell_height * cursor_line as f32);
 
             // Draw preedit background (use unicode width for CJK characters)
             let preedit_width = cell_width * state.ime_preedit.width() as f32;
